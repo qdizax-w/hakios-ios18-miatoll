@@ -1,0 +1,75 @@
+diff --git a/bsd/skywalk/channel/os_channel_private.h b/bsd/skywalk/channel/os_channel_private.h
+--- a/bsd/skywalk/channel/os_channel_private.h
++++ b/bsd/skywalk/channel/os_channel_private.h
+@@ -149,6 +149,9 @@
+  * See notes below on CSM_CURRENT_VERSION.
+  */
+ /* END CSTYLED */
++#if defined(BSD_KERNEL_PRIVATE) && __has_include(<dev/board/kconfig.h>)
++#include <dev/board/kconfig.h>          /* darwin: CONFIG_USER_SPACE_IOS18 */
++#endif
+ #define CHANNEL_SCHEMA_KERN_NAME        _SYS_NAMELEN
+ struct __user_channel_schema {
+ 	/*
+@@ -158,12 +161,23 @@ struct __user_channel_schema {
+ 	 */
+ 	const uint32_t  csm_ver;                /* schema layout version */
+ 	const volatile uint32_t csm_flags;      /* CSM_* flags */
++#if CONFIG_USER_SPACE_IOS18
++	/*
++	 * darwin: version 18, iOS 18's: no counts of UPP buffers there, all else as in 19.  The counts are kept where
++	 * that version has the end of the kernel's name, which is only for people to read.
++	 */
++	char      csm_kern_name[CHANNEL_SCHEMA_KERN_NAME - 2 * sizeof(uint64_t)];
++	volatile uint64_t csm_upp_buf_inuse;
++	volatile uint64_t csm_upp_buf_total;
++	uuid_t    csm_kern_uuid;
++#else
+ 	char      csm_kern_name[CHANNEL_SCHEMA_KERN_NAME];
+ 	uuid_t    csm_kern_uuid;
+ 
+ 	/* Number of UPP buffers in use and max */
+ 	volatile uint64_t csm_upp_buf_inuse;
+ 	volatile uint64_t csm_upp_buf_total;
++#endif
+ 
+ 	/*
+ 	 * The rest of the fields may be rearranged as needed, with
+@@ -258,7 +272,11 @@ struct __user_channel_schema {
+  * to ensure that both kernel and libsystem_kernel are in sync,
+  * as otherwise we'd assert due to version mismatch.
+  */
++#if CONFIG_USER_SPACE_IOS18
++#define CSM_CURRENT_VERSION     18
++#else
+ #define CSM_CURRENT_VERSION     19
++#endif
+ 
+ /* valid values for csm_flags */
+ #define CSM_PRIV_MEM    0x1             /* private memory region */
+diff --git a/bsd/skywalk/nexus/nexus_adapter.c b/bsd/skywalk/nexus/nexus_adapter.c
+--- a/bsd/skywalk/nexus/nexus_adapter.c
++++ b/bsd/skywalk/nexus/nexus_adapter.c
+@@ -763,7 +763,12 @@ na_schema_alloc(struct kern_channel *ch)
+ 	static_assert(offsetof(struct __user_channel_schema, csm_ver) == 0);
+ 	static_assert(offsetof(struct __user_channel_schema, csm_flags) == sizeof(csm->csm_ver));
+ 	static_assert(offsetof(struct __user_channel_schema, csm_kern_name) == sizeof(csm->csm_ver) + sizeof(csm->csm_flags));
++#if CONFIG_USER_SPACE_IOS18
++	/* (darwin: iOS 18's version 18, os_channel_private.h) */
++	static_assert(offsetof(struct __user_channel_schema, csm_kern_uuid) == sizeof(csm->csm_ver) + sizeof(csm->csm_flags) + _SYS_NAMELEN);
++#else
+ 	static_assert(offsetof(struct __user_channel_schema, csm_kern_uuid) == sizeof(csm->csm_ver) + sizeof(csm->csm_flags) + sizeof(csm->csm_kern_name));
++#endif
+ 
+ 	SK_LOCK_ASSERT_HELD();
+ 
+@@ -822,7 +827,9 @@ na_schema_alloc(struct kern_channel *ch)
+ 	*(uint32_t *)(uintptr_t)&csm->csm_ver = CSM_CURRENT_VERSION;
+ 
+ 	/* kernel version and executable UUID */
++#if !CONFIG_USER_SPACE_IOS18
+ 	static_assert(sizeof(csm->csm_kern_name) == _SYS_NAMELEN);
++#endif
+ 
+ 	(void) strlcpy(csm->csm_kern_name, version, sizeof(csm->csm_kern_name));
+ 

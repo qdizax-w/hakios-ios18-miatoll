@@ -1,0 +1,162 @@
+/dts-v1/;
+
+// Xiaomi Redmi Note 9S / 9 Pro / 9 Pro Max / Note 10 Lite, POCO M2 Pro (miatoll). Started by tools/boards.py new from
+// the phone's own tree; what it could not know, or took from the wrong node, is from the iOS 16.5 port that runs on the
+// phone (branch hakios of this fork and hakios-sm7125). Started on a Redmi Note 9 Pro: README.md.
+/ {
+	name = "miatoll";                       // what the loader puts in /chosen/darwin-board
+	description = "Xiaomi Redmi Note 9S";
+	soc = "sm7125";
+
+	// These drivers know this phone's kind of hardware (the OSM's layout; a power-on block with the keys in bits 0 and
+	// 1), and both blocks work under the iOS 16.5 port at these addresses. Everything else waits: see README.md.
+	features = "cpufreq-epss", "ddr-rpmh", "buttons-pmic", "adsp", "camera-sm7125", "display-scan";
+
+	// The light is the PM6150L's WLED (drivers/board/miatoll_wled.c).
+	backlight {
+		type = "wled";
+	};
+
+	// Frames shown by address: room for three (the firmware's framebuffer is at 0x9c000000).
+	screen {
+		statusbar-leading-shift = <0>;  // the camera is in the middle
+		flip-region = <0x2300000>;
+	};
+
+	// Two groups of cores: six Cortex-A55s, two Cortex-A76s.
+	thermal {
+		floor-mhz = <1000 1100>;
+	};
+
+	// Power and volume down are on the PM6150 (slave 0, power-on@800), not on the PM6150L's block, which has no keys.
+	buttons {
+		pon = <0x008>;
+		pon-name = "the PM6150's power-on block";
+		volume-up = <0x4c1>;
+		volume-up-name = "GPIO2 of the PM6150L";
+	};
+
+	// The audio DSP (adsp=1), for the speaker (sound=4): the phone's own adsp.mdt and its parts go into firmware/miatoll/fw/.
+	// The image is linked elsewhere (0x90b00000) and relocated to the memory Android reserves for it.
+	adsp {
+		firmware = "fw";
+		memory = <0x91100000>;          // pil_adsp_region@91100000
+		memory-size = <0x02800000>;
+	};
+
+	// The cameras (the qcom,cam-sensor nodes of the phone's own tree, custj-atoll-camera-sensor-idp.dtsi; the other phones of
+	// the family wire theirs otherwise). No PM8008 here: fixed regulators, each switched by a pin of the SoC's or of the
+	// PM6150L's (GPIO n is 0x4c0 + n - 1), fed by supplies that are on anyway, and the PM6150's L13 by RPMh. The fifth one, a
+	// depth sensor (cam-sensor@1), makes no pictures and is left out. Two makers' modules are in these phones: the chip that
+	// answers says which is in this one, and its registers' tables are the phone's own (components/camera/tools/camsensor.py).
+	camera {
+		test-sensor = "wide";
+		darwin-sensor = "wide";
+		darwin-front = "front";
+
+		sensor@0 {                      // qcom,cam-sensor@0: 64 megapixels, C-PHY
+			name = "wide";
+			chip = "S5KGW1";
+			cci = <0 0>;
+			pins = <17 18>;
+			reset = <25>;
+			mclk = <1>;
+			mclk-pin = <14>;
+			csiphy = <1>;
+			vana = "pmic-gpio0x4c8 2800mV 100us";
+			vdig = "gpio42 1200mV 100us";
+			vio = "ldoa13 1800mV";
+			custom1 = "pmic-gpio0x4cb 1800mV 100us";
+			custom2 = "gpio42 1050mV 100us";        // (the same pin switches both of its digital supplies)
+			focus-motor = "dw9800";
+			focus-supply = "pmic-gpio0x4c5 2800mV 5000us";
+			upside-down;                            // (seen on a Redmi Note 9 Pro: turned half round from an iPhone's)
+		};
+		sensor@1 {                      // qcom,cam-sensor@2: 16 megapixels
+			name = "front";
+			chip = "OV16A1Q";
+			cci = <1 0>;
+			pins = <27 28>;
+			reset = <32>;
+			mclk = <0>;
+			mclk-pin = <13>;
+			csiphy = <3>;
+			vana = "pmic-gpio0x4c7 2800mV 100us";
+			vana-switch = "pmic-gpio0x4c3 2800mV 100us";
+			vdig = "gpio72 1200mV 100us";
+			vio = "ldoa13 1800mV";
+			custom1 = "gpio42 1200mV 100us";
+			custom2 = "gpio117 1050mV 100us";
+			upside-down;                            // (mounted at 270 degrees; an iPhone's is at 90)
+		};
+		sensor@2 {                      // qcom,cam-sensor@3: 8 megapixels
+			name = "ultra-wide";
+			chip = "OV8856";
+			other-chips = "GC8034";
+			cci = <0 1>;
+			pins = <19 20>;
+			reset = <30>;
+			mclk = <4>;
+			mclk-pin = <23>;
+			mclk-function = <2>;
+			csiphy = <0>;
+			vana = "pmic-gpio0x4c7 2800mV 100us";
+			vana-switch = "pmic-gpio0x4c3 2800mV 100us";
+			vdig = "gpio72 1200mV 100us";
+			vio = "ldoa13 1800mV";
+		};
+		sensor@3 {                      // qcom,cam-sensor@4: 5 megapixels
+			name = "macro";
+			chip = "S5K5E9";
+			other-chips = "HI556";
+			cci = <0 1>;
+			pins = <19 20>;
+			reset = <24>;
+			mclk = <2>;
+			mclk-pin = <15>;
+			csiphy = <2>;
+			vana = "pmic-gpio0x4c7 2800mV 100us";
+			vdig = "gpio72 1200mV 100us";
+			vio = "ldoa13 1800mV";
+		};
+	};
+
+	rtc {
+		peripheral = <0x060>;
+		name = "the PM6150's RTC";
+	};
+
+	// The partition "darwin", for iOS on the phone's own storage (README.md, "On the phone's storage"): the GPT entry of one
+	// Redmi Note 9 Pro of 128 GB, 48 GiB after a userdata made shorter. Another phone's differ, in the unique GUID if in
+	// nothing else, and then nothing is ever written to it: put its own here. The iOS 16.5 port's (64 GB) has blocks
+	// 10567680 to 14499834 (15 GiB), unique GUID b581e141-c857-47ad-a5c7-6b23a1f77be1, type
+	// 0fc63daf-8483-4772-8e79-3d69d8477de4.
+	storage {
+		type-guid = "7c3457ef-0000-11aa-aa11-00306543ecac";
+		unique-guid = "6bdf9137-24bd-4840-82c1-3e72f8329f43";
+		first-lba = <17536512>;
+		last-lba = <30119423>;
+		// The system part is 12 GiB here, up to the data volume (drivers/board/ufs.c, UFS_VAR_FIRST), for the whole of iOS
+		// (mkimage26.py --full). There is no room for var_store's slots, which were at 8 GiB: var_apfs=1 needs none.
+		write-first = <3145728>;
+	};
+
+	loader {
+		fb-base = <0x9C000000>;         // cont_splash_memory; "Display Reserved" of miatollPkg
+		log-other-cpu;
+		// PM6150's PON, SOFT_RB_SPARE [7:1] = 2: what Android's "reboot bootloader" leaves there (qpnp-power-on.c). The UEFI
+		// here is not the phone's own, and its reset takes no reason along: the phone went to Android each time.
+		fastboot-reason = <0x088f 0xfe 0x04>;
+	};
+
+	uefi {
+		fd-base = <0x9FD00000>;         // miatollPkg, Mu-Silicium 3.6 (later releases do not start on this phone)
+		fd-size = <0x200000>;
+	};
+
+	boot {
+		fastboot-product = "joyeuse";   // the Note 9 Pro this is tried on; the Note 9S says curtana, the others excalibur, gram
+		cpus = <8>;
+		bootargs = "cpufreq=1", "buttons=1", "gpu=0", "wifi=0", "adsp=0", "haptic=0", "touchscreen=0", "launchd_unsecure_cache=1", "bl_idle=1";
+	};
+};

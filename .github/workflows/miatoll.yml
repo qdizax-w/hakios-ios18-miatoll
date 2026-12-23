@@ -1,0 +1,101 @@
+# The kernel, the loader, the UEFI and the boot image for miatoll (Redmi Note 9S family), and the kernel started in QEMU.
+# Nothing of Apple's goes in or comes out: the loader has a placeholder identity, and the system image is made on the
+# computer that installs it.
+name: miatoll
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios18-miatoll]
+    paths: ['arch/**', 'drivers/**', 'fs/**', 'crypto/**', 'security/**', 'include/**', 'init/**', 'lib/**', 'kernel/**', 'tools/**', 'build.config.*', '.github/workflows/miatoll.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq build-essential git curl clang lld llvm python3 perl xz-utils flex bison m4 autoconf automake \
+            libtool gawk uuid-dev libssl-dev libbsd-dev zlib1g-dev clang-20 lld-20 llvm-20 gcc-aarch64-linux-gnu \
+            qemu-system-arm qemu-efi-aarch64
+      - name: theos (cctools' ld64) and iPhoneOS16.5.sdk
+        run: |
+          T=$HOME/theos
+          git clone -q --depth 1 https://github.com/theos/theos.git $T
+          mkdir -p $T/toolchain
+          curl -sfL https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz | tar -xJ -C $T/toolchain
+          [ -x $T/toolchain/linux/iphone/bin/ld ]
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          git -C /tmp/sdks sparse-checkout set iPhoneOS16.5.sdk
+          mkdir -p $T/sdks && mv /tmp/sdks/iPhoneOS16.5.sdk $T/sdks/
+      - name: The boards
+        run: tools/boards.py check && tools/boards.py status miatoll
+      - uses: actions/cache@v4
+        with: { path: '~/lx-archives', key: 'linux-7.0.14-freebsd-15.1' }
+      - name: The Wi-Fi radio's driver (Linux's ath10k)
+        run: |
+          B=$PWD/../xnu-12377-darwin-deps/build/ath10k; mkdir -p $B ~/lx-archives; cp ~/lx-archives/* $B/ 2>/dev/null || true
+          PATH=/usr/lib/llvm-20/bin:$PATH kernel/lx/build-ath10k.sh
+          cp -n $B/*.tar.xz $B/*.txz ~/lx-archives/
+      - name: Kernel
+        run: |
+          KCONFIG_FRAGMENTS="darwin ios18" XNU_CLANG_DIR=/usr/lib/llvm-20/bin kernel/build.sh -j"$(nproc)" > kernel-build.log 2>&1 || { grep -nE 'error:|Error ' kernel-build.log | head -40; tail -80 kernel-build.log; exit 1; }
+          tail -5 kernel-build.log
+          mkdir -p out && cp ../xnu-12377-darwin/BUILD/obj/mach.development.bcm2837 out/ && ls -la out
+      - name: Loader (placeholder identity)
+        run: |
+          arch/arm64/boot/build.sh
+      - uses: actions/upload-artifact@v5
+        with: { name: kernel, path: out/ }
+      - name: The kernel in QEMU, to its own shell
+        run: |
+          # (the test leaves itself out, and passes, where a tool is missing: here that is a failure)
+          set -o pipefail
+          XNU_CLANG_DIR=/usr/lib/llvm-20/bin workbench/qemu_boot_test.sh out/mach.development.bcm2837 2>&1 | tee qemu-boot.log
+          ! grep -q 'left out' qemu-boot.log
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: { name: kernel-logs, path: '*.log', if-no-files-found: ignore }
+
+  boot-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: qdizax-w/hakios-sm7125, path: port/devices/miatoll }
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq build-essential git curl clang-18 lld-18 llvm-18 nasm uuid-dev iasl python3 python3-venv \
+            python3-pip gcc-aarch64-linux-gnu mono-devel
+      - name: Mu-Silicium 3.6 with the miatoll port (clang 18)
+        run: |
+          export PATH=/usr/lib/llvm-18/bin:$PATH
+          git config --global user.email ci@localhost && git config --global user.name ci
+          port/devices/miatoll/uefi/apply.sh
+          cd port/Mu-Silicium-3.6
+          python3 -m venv ../venv && . ../venv/bin/activate && pip install -q -r pip-requirements.txt
+          CLANG_BIN=/usr/lib/llvm-18/bin/ python3 build_uefi.py -d miatoll -m 0 -r RELEASE
+      - name: Loader, its payload at 0xB0000000, and boot.img
+        run: |
+          export PATH=/usr/lib/llvm-18/bin:$PATH
+          BOARD=miatoll arch/arm64/boot/build.sh
+          M=port/Mu-Silicium-3.6 F=firmware/miatoll/uefi; mkdir -p $F out
+          rm -f $M/BootShim/BootShim.elf $M/BootShim/BootShim.bin
+          make -C $M/BootShim REQUIRES_KERNEL_HEADER=1 FD_BASE=0x9FD00000 FD_SIZE=0x200000 \
+            CFLAGS="--target=aarch64-linux-gnu -DPAYLOAD_BASE=0xB0000000"
+          cp $M/BootShim/BootShim.bin $F/
+          cp "$(ls $M/Build/miatollPkg/RELEASE_CLANGPDB/FV/*_UEFI.fd | head -1)" $F/SILICIUM_UEFI.fd
+          cp $M/Resources/DTBs/miatoll.dtb $F/device-tree.dtb
+          python3 arch/arm64/boot/mkpayload.py -o out/usb-payload.bin loader.efi=arch/arm64/boot/loader.efi --usb
+          python3 arch/arm64/boot/mkboot.py --board miatoll -p out/usb-payload.bin -o out/miatoll-boot.img
+          cp arch/arm64/boot/loader.efi out/ && ls -la out
+      - uses: actions/upload-artifact@v5
+        with: { name: loader, path: out/loader.efi }

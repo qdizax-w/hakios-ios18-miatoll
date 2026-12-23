@@ -1,0 +1,137 @@
+/dts-v1/;
+
+// Qualcomm SM7125 (Snapdragon 720G, "atoll"). From the phone's device tree unless a line says otherwise; "iOS 16.5
+// port" is what runs on the phone from the branch hakios of this fork.
+/ {
+	name = "sm7125";
+	description = "Snapdragon 720G";
+
+	clocks {
+		gcc = <0x00100000>;             // qcom,gcc@100000
+		dispcc = <0x0af00000>;          // clock-controller@af00000
+		// Linux: gcc-sc7180.c, dispcc-sc7180.c
+		gcc-disp-ahb-cbcr = <0xb00c>;
+		dispcc-mdss-gdscr = <0x3000>;
+		dispcc-mdss-ahb-cbcr = <0x2080>;
+		dispcc-mdss-pclk0-cbcr = <0x2004>;
+		dispcc-mdss-mdp-cbcr = <0x200c>;
+	};
+
+	display {
+		dsi0 = <0x0ae94000>;
+		// Linux: dpu_6_2_sc7180.h, from the MDP's base 0x0ae01000
+		intf1 = <0x0ae6b800>;
+		scanout-pipe = <0x0ae05000>;    // sspp_0 (VIG0)
+		scanout-flush-bit = <0>;
+		ctl0 = <0x0ae02000>;
+	};
+
+	// The pins are in three blocks (sc7180.dtsi, tlmm: west, north, south), each pin's registers at its number x 0x1000 in
+	// its own; which is whose from pinctrl-sc7180.c (sc7180_groups). The camera's driver knows them so; the others take one
+	// address (tlmm) for all pins, and there is none: written as one, a driver would reach another block's pin.
+	pins {
+		tiles = <0x03500000 0x03900000 0x03d00000>;
+		tile-of = "22221111111122222222211222222121112222222211111110000000000111111111101110000000000000111111112000000111011022111110000";
+	};
+
+	spmi {
+		core = <0x0c440000>;
+		cnfg = <0x0c40a000>;
+		observer = <0x0e600000>;
+		ee = <0>;
+		channels = <0x0c600000>;
+	};
+
+	rpmh {
+		cmd-db = <0x80820000>;          // where qcom,cmd-db@c3f000c points (iOS 16.5 port), not redwood's 0x80860000
+		cmd-db-size = <0x20000>;
+		rsc = <0x18220000>;             // mailbox@18220000, apps_rsc, drv 2
+		tcs-offset = <0xd00>;
+	};
+
+	// The shared memory, the mailbox to the always-on processor and the doorbells. There is no IPCC on this SoC: "ipcc" is
+	// the APCS global block (mailbox@17C00000), whose one register rings everybody (board/adsp.c, ring()).
+	ipc {
+		aoss = <0x0c300000>;            // qcom,qmp-aop@c300000
+		ipcc = <0x17c00000>;
+		smem = <0x80900000>;            // reserved-memory smem@80900000
+		smem-size = <0x200000>;
+		smem-lock = <0x01f43000>;       // hwlocks = <&tcsr_mutex 3> of qcom,smem: syscon@1f40000, 0x1000 a lock
+	};
+
+	smmu {
+		apps = <0x15000000>;            // apps-smmu@15000000
+		audio-stream = <0x1001 0x0>;    // iommus of qcom,msm-audio-ion
+		wifi-stream = <0xc0 0x1>;       // iommus of qcom,icnss@18800000: the WCN3990's copy engines
+		// iommus of msm_cam_smmu_ife (atoll-camera.dtsi): 0x820, 0x840 and 0x860, each alone, in two pairs. (One pair, 0x800
+		// with a mask of 0x60, would take the display's 0x800 with them.)
+		camera-stream = <0x820 0x40 0x840 0x0>;
+	};
+
+	// The camera: a Titan v150 (atoll-camera.dtsi, camcc-atoll.c, gcc-atoll.c), the second generation of the blocks
+	// drivers/board/camera.c was written for, with a Fabia PLL0, its CSI receivers 0x1000 apart and a PPI bridge between
+	// them and the IFEs. Frames go through its one "lite" IFE.
+	camera {
+		camcc = <0x0ad00000>;           // qcom,camcc@ad00000
+		ife = <0x0acc4000>;             // qcom,ife-lite
+		csid = <0x0acc8000>;            // qcom,csid-lite
+		csiphy = <0x0ac65000>;          // qcom,csiphy, cell-index 0
+		csiphy-stride = <0x1000>;       // ... 1 at 0xac66000
+		csiphy-version = "v1.2.2";      // qcom,csiphy-v1.2.2
+		ppi = <0x0ace0000>;             // qcom,ppi0 (ppi170), the others 0x200 further each
+		cx-level = <192>;               // RPMH_REGULATOR_LEVEL_SVS_L1, for the rates below (the IFE's src-clock-rates)
+		// slow AHB 80 MHz; no camnoc AXI RCG; C-PHY receiver 300, CSI timer 300, CSID 300, IFE 400
+		rates-khz = <80000 0 300000 300000 300000 400000>;
+		top-gdsc = <0xb134>;            // titan_top_gdsc
+		pll0-type = "fabia";            // clk_fabia_pll_ops
+		pll0 = <0x0>;                   // cam_cc_pll0: 600 MHz (L 0x1f, alpha 0x4000), its even output 300
+		pll0-config = <0x1f 0x4000 0x20485699 0x2067 0x1 0x4805 0x40000000 0x0>;
+		pll0-even-source = <6>;         // P_CAM_CC_PLL0_OUT_EVEN
+		mclk-rcg = <0x4004 0x4024 0x4044 0x4064 0x4084>;
+		mclk-branch = <0x401c 0x403c 0x405c 0x407c 0x409c>;
+		csiphy-branch = <0x5020 0x5044 0x5068 0x508c>;
+		csiphy-timer-rcg = <0x5004 0x5028 0x504c 0x5070>;
+		csiphy-timer-branch = <0x501c 0x5040 0x5064 0x5088>;
+		slow-ahb-rcg = <0x6058>;
+		cphy-rx-rcg = <0x9064>;
+		ife-csid-rcg = <0xb024>;        // cam_cc_ife_lite_csid_clk_src
+		ife-rcg = <0xb004>;             // cam_cc_ife_lite_clk_src
+		cpas-ahb-branch = <0xb11c>;
+		camnoc-axi-branch = <0xb124>;
+		ife-csid-branch = <0xb03c>;
+		ife-cphy-rx-branch = <0xb044>;
+		ife-branch = <0xb01c>;
+		soc-ahb-branch = <0xb140>;      // cam_cc_soc_ahb_clk: camcc's own bus, which an SM7325 has always on
+		gcc-ahb-branch = <0xb008>;      // gcc_camera_ahb_clk
+		gcc-xo-branch = <0xb02c>;
+		gcc-hf-axi-branch = <0xb020>;
+		gcc-sf-axi-branch = <0xb080>;   // gcc_camera_throttle_hf_axi_clk: the way to memory has a throttle, no SF port
+	};
+
+	thermal {
+		tsens = <0x0c263000 0x0c265000>;
+	};
+
+	// The OSM (iOS 16.5 port; Linux's sc7180.dtsi has the same two): the groups are not one size apart.
+	cpufreq {
+		block = "osm";
+		epss = <0x18323000>;
+		epss-domain-size = <0x1400>;
+		domains = <0x18323000 0x18325800>;
+		domain-cores = <6 2>;
+	};
+
+	platform {
+		io-base = <0x00100000>;         // from the global clock controller on (iOS 16.5 port)
+		io-size = <0x3ff00000>;
+		ufs = <0x01d84000>;
+		gic-dist = <0x17a00000>;
+		gic-redist = <0x17a60000>;
+		vtimer-intid = <19>;            // arm,armv8-timer: <1 1> <1 2> <1 3> <1 0>, the virtual one third
+		usb-below = <0xC0000000>;       // 0xC0000000 on is the one long block of a 4 GB phone
+		cores = <8>;
+		core-shift = <8>;
+		small-cores = <0x3f>;
+		psci = "smc";
+	};
+};
